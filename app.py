@@ -5,6 +5,7 @@ from quality_demo import (
 )
 from plan_demo import build_plan
 from schedule_demo import calculate_what_if
+from audit_demo import append_audit_event
 
 st.set_page_config(
     page_title="Learning pathway review",
@@ -34,6 +35,12 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+
+def record_ui_event(action, item, result):
+    """Record only a brief, non-sensitive action summary in session memory."""
+    events = st.session_state.setdefault("audit_events", [])
+    append_audit_event(events, action, item, result)
 
 
 def overview_page():
@@ -136,7 +143,11 @@ def quality_page():
     if run_all:
         st.session_state["quality_results"] = run_quality_checks()
         st.session_state["quality_run_complete"] = True
+        passed = sum(item["status"] == "PASSED" for item in st.session_state["quality_results"])
+        held = sum(item["status"] == "QUARANTINED" for item in st.session_state["quality_results"])
+        record_ui_event("Quality checks run", "5 synthetic fixtures", f"{passed} passed; {held} quarantined")
     if clear:
+        record_ui_event("Quality results cleared", "Session queue", "Cleared by user")
         st.session_state.pop("quality_results", None)
         st.session_state.pop("quality_run_complete", None)
         st.rerun()
@@ -223,6 +234,7 @@ def quarantine_page():
         save_review = st.form_submit_button("Save review to this session")
     if save_review:
         reviews[selected_id] = {"disposition": disposition, "note": note}
+        record_ui_event("Quarantine disposition saved", selected_id, disposition)
         st.success("Review recorded for this session only. The original record remains quarantined.")
     elif selected_id in reviews:
         st.caption(f"Session review on file: {reviews[selected_id]['disposition']}")
@@ -245,6 +257,7 @@ def quarantine_page():
             "status": "QUARANTINED" if corrected_reasons else "PASSED",
             "reasons": corrected_reasons,
         }
+        record_ui_event("Corrected copy rechecked", selected_id, correction_results[selected_id]["status"])
         st.rerun()
 
     if existing_correction:
@@ -257,6 +270,7 @@ def quarantine_page():
         st.info("The original fixture remains quarantined. No plan is generated, no employment decision is made, and nothing is written to SQLite.")
         if st.button("Clear copied-record recheck", key=f"clear_correction_{selected_id}"):
             correction_results.pop(selected_id, None)
+            record_ui_event("Copied-record recheck cleared", selected_id, "Original fixture unchanged")
             st.rerun()
 
 
@@ -299,6 +313,7 @@ def plan_review_page():
         generated_plans[selected_id] = build_plan(selected_id)
         plan_reviews.pop(selected_id, None)
         review_epochs[selected_id] = review_epochs.get(selected_id, 0) + 1
+        record_ui_event("Draft plan generated", generated_plans[selected_id]["plan_id"], "Template-based; draft")
         st.rerun()
 
     if not plan:
@@ -352,6 +367,7 @@ def plan_review_page():
         save_review = st.form_submit_button("Save review to this session")
     if save_review:
         plan_reviews[selected_id] = {"status": review_status, "note": review_note}
+        record_ui_event("Plan criteria review saved", plan["plan_id"], review_status)
         st.success(f"Draft review saved for this session: {review_status}.")
     elif selected_id in plan_reviews:
         st.caption(f"Current session review: {plan_reviews[selected_id]['status']}")
@@ -360,6 +376,7 @@ def plan_review_page():
         generated_plans.pop(selected_id, None)
         plan_reviews.pop(selected_id, None)
         review_epochs[selected_id] = epoch + 1
+        record_ui_event("Session draft cleared", f"DEMO-{selected_id}-V1", "Session copy removed")
         st.rerun()
 
 
@@ -404,6 +421,9 @@ def schedule_what_if_page():
         result["case_id"] = selected_id
         case_scenarios.append(result)
         st.session_state[f"schedule_revision_{selected_id}"] = result["revision"]
+        delayed_count = sum(row["delay_weeks"] > 0 for row in result["rows"])
+        order_status = "prerequisites preserved" if result["prerequisites_preserved"] else "prerequisite check failed"
+        record_ui_event("Schedule what-if calculated", f"{selected_id} revision {result['revision']}", f"{delayed_count} module(s) delayed; {order_status}")
 
     if not case_scenarios:
         st.caption("No what-if revision has been calculated for this journey in the current session.")
@@ -445,6 +465,44 @@ def schedule_what_if_page():
     st.caption("Revisions are session-only what-if records. The baseline draft is unchanged and no calendar event is created.")
 
 
+
+def audit_history_page():
+    st.markdown('<div class="eyebrow">Session activity · non-persistent</div>', unsafe_allow_html=True)
+    st.title("Audit & history")
+    st.markdown("Review a compact activity log for the current browser session. It records high-level actions—not source document text, email-like values, or reviewer note contents.")
+    st.warning("This is a session-only demonstration log, not a durable or compliance-grade audit trail. It clears when the session is reset and is never written to SQLite.")
+
+    events = st.session_state.get("audit_events", [])
+    quarantine_reviews = st.session_state.get("quarantine_reviews", {})
+    generated_plans = st.session_state.get("generated_plans", {})
+    schedule_scenarios = st.session_state.get("schedule_scenarios", {})
+    quality_results = st.session_state.get("quality_results", [])
+    scenario_count = sum(len(items) for items in schedule_scenarios.values())
+    review_count = len(quarantine_reviews) + len(st.session_state.get("plan_reviews", {}))
+    cards = st.columns(4)
+    cards[0].metric("Recorded actions", len(events))
+    cards[1].metric("Quality fixtures", len(quality_results))
+    cards[2].metric("Draft plans in session", len(generated_plans))
+    cards[3].metric("What-if revisions", scenario_count)
+
+    if st.button("Clear this session’s history", key="clear_audit_events"):
+        st.session_state["audit_events"] = []
+        st.rerun()
+    if not events:
+        st.info("No tracked actions yet. Run quality checks, review a quarantine, generate a draft, or calculate a schedule what-if to populate this page.")
+        return
+
+    st.subheader("Recent activity")
+    st.caption(f"{review_count} review record(s) currently held in session state. Notes are not shown in this log.")
+    rows = []
+    for event in reversed(events):
+        rows.append(f"| {event['timestamp_utc']} | {event['action']} | {event['item']} | {event['result']} |")
+    st.markdown(
+        "| Time (UTC) | Action | Item | Outcome |\n| --- | --- | --- | --- |\n" + "\n".join(rows)
+    )
+    st.caption("Only high-level action labels, synthetic item IDs, and outcomes are recorded. No free-text notes or document contents are copied here.")
+
+
 pages = st.navigation(
     {
         "Review workspace": [
@@ -453,6 +511,7 @@ pages = st.navigation(
             st.Page(quarantine_page, title="Quarantine review", url_path="quarantine-review"),
             st.Page(plan_review_page, title="Plan & rubric review", url_path="plan-review"),
             st.Page(schedule_what_if_page, title="Schedule what-if", url_path="schedule-what-if"),
+            st.Page(audit_history_page, title="Audit & history", url_path="audit-history"),
         ]
     }
 )
@@ -460,7 +519,7 @@ with st.sidebar:
     st.markdown("### Learning pathway review")
     st.caption("Local prototype · synthetic data")
     st.divider()
-    st.caption("Next planned: audit/history")
+    st.caption("Next planned: end-to-end review and packaging")
     st.divider()
     st.caption("No external systems. Current UI pages use synthetic fixtures and session state only.")
 pages.run()
