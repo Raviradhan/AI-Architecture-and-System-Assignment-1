@@ -1,3 +1,4 @@
+import hashlib
 import json
 import streamlit as st
 from quality_demo import (
@@ -8,6 +9,7 @@ from quality_demo import (
 from plan_demo import build_plan, build_plan_for_case
 from schedule_demo import calculate_what_if
 from audit_demo import append_audit_event
+from intake_io import make_sample_csv, parse_synthetic_cases_csv
 
 st.set_page_config(
     page_title="Learning pathway review",
@@ -151,6 +153,7 @@ def synthetic_intake_page():
             st.error("That ID belongs to a preloaded fixture. Choose a new synthetic ID; fixtures cannot be overwritten.")
             return
 
+        st.session_state.pop("last_csv_load_result", None)
         intake_cases = st.session_state.setdefault("intake_cases", {})
         replacing = record_id in intake_cases
         intake_cases[record_id] = case
@@ -190,6 +193,123 @@ def synthetic_intake_page():
             st.warning(f"{result['employee_id']} is quarantined; no plan was generated.")
             st.write("; ".join(result["reasons"]))
             st.caption("Correct the fictional inputs above and resubmit using the same synthetic ID, or review the record on Quarantined-record review.")
+
+    st.divider()
+    st.subheader("Bulk load a few synthetic cases from CSV")
+    st.markdown(
+        "Download the sample, edit it in a spreadsheet, then preview and load the rows into this session. "
+        "The sample contains three passing journeys and one deliberately incomplete row for quarantine practice."
+    )
+    st.caption(
+        "Limit: 1 MB and 20 data rows. Required columns must match the template. "
+        "Use skill pairs like `reporting=2;handoffs=1`; leave fields for other journeys blank. "
+        "CSV values and case documents are kept in session memory only."
+    )
+    st.download_button(
+        "Download sample synthetic cases CSV",
+        data=make_sample_csv(),
+        file_name="synthetic_case_template.csv",
+        mime="text/csv",
+        key="download_synthetic_csv_template",
+    )
+    uploaded_csv = st.file_uploader(
+        "Choose an edited synthetic-cases CSV",
+        type=["csv"],
+        key="synthetic_case_csv_upload",
+        help="Only fictional cases. The upload is parsed in memory and is not saved to disk or SQLite.",
+    )
+    upload_bytes = uploaded_csv.getvalue() if uploaded_csv is not None else None
+    fingerprint = hashlib.sha256(upload_bytes).hexdigest() if upload_bytes is not None else None
+    prior_preview = st.session_state.get("csv_import_preview")
+    if prior_preview and prior_preview.get("fingerprint") != fingerprint:
+        st.session_state.pop("csv_import_preview", None)
+        prior_preview = None
+
+    if uploaded_csv is not None and st.button("Validate and preview CSV", key="preview_synthetic_csv"):
+        protected_ids = {item["employee_id"] for item in SYNTHETIC_CASES}
+        try:
+            parsed = parse_synthetic_cases_csv(upload_bytes, existing_ids=protected_ids)
+            st.session_state["csv_import_preview"] = {
+                **parsed,
+                "fingerprint": fingerprint,
+                "error": None,
+            }
+        except ValueError as exc:
+            st.session_state["csv_import_preview"] = {
+                "records": [], "import_issues": [], "data_rows": 0,
+                "fingerprint": fingerprint, "error": str(exc),
+            }
+        prior_preview = st.session_state.get("csv_import_preview")
+
+    preview = st.session_state.get("csv_import_preview")
+    if preview and preview.get("fingerprint") == fingerprint:
+        if preview.get("error"):
+            st.error(preview["error"])
+        else:
+            records = preview["records"]
+            passed = sum(record["status"] == "PASSED" for record in records)
+            quarantined = sum(record["status"] == "QUARANTINED" for record in records)
+            st.write(f"Preview: {len(records)} rows ready · {passed} pass · {quarantined} quarantined · {len(preview['import_issues'])} skipped")
+            if records:
+                table_rows = []
+                for record in records:
+                    case = record["case"]
+                    reasons = "; ".join(record["reasons"]) if record["reasons"] else "—"
+                    table_rows.append(
+                        f"| {record['row_number']} | {case['employee_id']} | {case['journey']} | {record['status']} | {reasons} |"
+                    )
+                st.markdown(
+                    "| CSV row | Synthetic ID | Journey | Gate result | Reason(s) |\n| ---: | --- | --- | --- | --- |\n" + "\n".join(table_rows)
+                )
+            for issue in preview["import_issues"]:
+                st.warning(issue)
+            if records:
+                st.caption("Loading will replace same-ID session cases, clear their old plans/reviews/schedule scenarios, and leave unrelated session cases unchanged.")
+                if st.button("Load previewed cases into this session", type="primary", key="load_synthetic_csv"):
+                    intake_cases = st.session_state.setdefault("intake_cases", {})
+                    loaded_passed = loaded_quarantined = 0
+                    generated = st.session_state.setdefault("generated_plans", {})
+                    plan_reviews = st.session_state.setdefault("plan_reviews", {})
+                    epochs = st.session_state.setdefault("plan_review_epochs", {})
+                    scenarios = st.session_state.setdefault("schedule_scenarios", {})
+                    for record in records:
+                        case = record["case"]
+                        case_id = case["employee_id"]
+                        intake_cases[case_id] = case
+                        generated.pop(case_id, None)
+                        plan_reviews.pop(case_id, None)
+                        scenarios.pop(case_id, None)
+                        st.session_state.pop(f"schedule_revision_{case_id}", None)
+                        st.session_state.pop(f"quarantine_disposition_{case_id}", None)
+                        st.session_state.pop(f"quarantine_note_{case_id}", None)
+                        epochs[case_id] = epochs.get(case_id, 0) + 1
+                        if record["status"] == "PASSED":
+                            generated[case_id] = build_plan_for_case(case)
+                            loaded_passed += 1
+                        else:
+                            loaded_quarantined += 1
+                    st.session_state.pop("quality_results", None)
+                    st.session_state.pop("last_intake_result", None)
+                    st.session_state["last_csv_load_result"] = {
+                        "loaded": len(records),
+                        "passed": loaded_passed,
+                        "quarantined": loaded_quarantined,
+                        "skipped": len(preview["import_issues"]),
+                    }
+                    record_ui_event(
+                        "Synthetic CSV cases loaded", "CSV upload",
+                        f"{len(records)} loaded; {loaded_passed} passed; {loaded_quarantined} quarantined; {len(preview['import_issues'])} skipped",
+                    )
+                    st.session_state.pop("csv_import_preview", None)
+                    st.rerun()
+
+    load_result = st.session_state.get("last_csv_load_result")
+    if load_result:
+        st.success(
+            f"Last CSV load: {load_result['loaded']} loaded, {load_result['passed']} passed, "
+            f"{load_result['quarantined']} quarantined, {load_result['skipped']} skipped. "
+            "Passing cases are ready on Plan & rubric review and Schedule what-if."
+        )
 
 
 def overview_page():
