@@ -1,6 +1,6 @@
 import unittest
 from plan_demo import build_plan
-from schedule_demo import calculate_what_if
+from schedule_demo import calculate_what_if, calculate_what_if_with_overrides
 
 class ScheduleDemoTests(unittest.TestCase):
     def test_no_capacity_loss_keeps_baseline_weeks(self):
@@ -33,6 +33,19 @@ class ScheduleDemoTests(unittest.TestCase):
     def test_invalid_capacity_loss_is_rejected(self):
         with self.assertRaises(ValueError):
             calculate_what_if(build_plan("EMP001"), 1, 7)
+
+
+    def test_two_week_crunch_delays_modules_and_dependents(self):
+        result = calculate_what_if_with_overrides(build_plan("EMP001"), {1: 1.5, 2: 1.5}, "Two-week crunch")
+        self.assertEqual([row["revised_week"] for row in result["rows"]], [3, 4])
+        self.assertEqual(result["capacity_overrides"], {1: 1.5, 2: 1.5})
+        self.assertTrue(result["prerequisites_preserved"])
+
+    def test_invalid_weekly_overrides_are_rejected(self):
+        with self.assertRaises(ValueError):
+            calculate_what_if_with_overrides(build_plan("EMP001"), {0: 1.5})
+        with self.assertRaises(ValueError):
+            calculate_what_if_with_overrides(build_plan("EMP001"), {1: 7})
 
 if __name__ == "__main__":
     unittest.main()

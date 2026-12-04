@@ -31,3 +31,11 @@ Optional standard-library tests: `python -m unittest test_quality_demo.py test_p
 - Schedule what-if scenarios are relative-week simulations only; they do not create calendar events or alter the original plan.
 - Activity history is session-only and excludes reviewer note text and source document contents.
 - The email-pattern rule is illustrative, not comprehensive PII detection. CSV row failures are previewed before loading; valid synthetic IDs with data-quality issues enter quarantine, while invalid or duplicate IDs are skipped.
+
+
+## Integrated synthetic vertical slice
+
+The **End-to-end pipeline demo** page runs source-envelope simulation, quality gate, skill-gap features, draft plan/rubric, and a capacity-event what-if through the existing demo modules in one in-memory path. It logs generic stage outcomes and one bounded simulated source retry. This remains synthetic-only; it does not connect the notebook SQLite database or live systems. Run the expanded tests with `python -m unittest test_quality_demo.py test_plan_demo.py test_schedule_demo.py test_audit_demo.py test_intake_io.py test_pipeline_demo.py`.
+
+
+Integrated pipeline schedule note: the end-to-end page applies a synthetic two-week release crunch (Weeks 1 and 2 at 1.5 available learning hours). Modules move as whole units in this UI demo; it does not split hours across weeks or create calendar events.

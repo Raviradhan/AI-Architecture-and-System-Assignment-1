@@ -10,6 +10,7 @@ from plan_demo import build_plan, build_plan_for_case
 from schedule_demo import calculate_what_if
 from audit_demo import append_audit_event
 from intake_io import make_sample_csv, parse_synthetic_cases_csv
+from pipeline_demo import run_pipeline_demo
 
 st.set_page_config(
     page_title="Learning pathway review",
@@ -735,6 +736,39 @@ def schedule_what_if_page():
 
 
 
+def end_to_end_pipeline_page():
+    st.markdown('<div class="eyebrow">Integrated synthetic vertical slice</div>', unsafe_allow_html=True)
+    st.title("End-to-end pipeline demo")
+    st.markdown("Run the same synthetic records through source envelopes, quality gates, feature calculation, draft plans/rubrics, and a two-week release-crunch schedule revision (Weeks 1–2 at 1.5 hours).")
+    st.warning("Synthetic-only demonstration. Source envelopes and retry are simulated; no live HR, calendar, LMS, document, or database connection is used. Quarantined records do not proceed to features or plans.")
+    from pipeline_demo import run_pipeline_demo
+    if st.button("Run integrated synthetic pipeline", type="primary", key="run_end_to_end_pipeline"):
+        st.session_state["end_to_end_pipeline_result"] = run_pipeline_demo()
+    result = st.session_state.get("end_to_end_pipeline_result")
+    if not result:
+        st.info("Run the pipeline to show pass/quarantine, draft plans, and schedule diffs in one path.")
+        return
+    st.caption(f"Run ID: {result['run_id']} · synthetic source manifests below")
+    st.metric("Passed / quarantined", f"{result['summary']['passed']} / {result['summary']['quarantined']}")
+    st.subheader("Source manifest")
+    st.dataframe([{"category":k, **v} for k,v in result["source_manifest"].items()], hide_index=True, use_container_width=True)
+    st.subheader("Case outcomes")
+    for item in result["outcomes"]:
+        with st.expander(f"{item['employee_id']} · {item.get('journey','unknown')} · {item['status']}"):
+            if item["status"] == "QUARANTINED":
+                st.write("Generic quality-gate reasons:")
+                st.write(item["reasons"])
+                st.caption("No feature, plan, or schedule stage ran for this case.")
+                continue
+            st.write("Skill-gap features (synthetic):", item["features"])
+            st.write(f"Draft versions: {item['baseline_version']} → {item['revised_version']} · Human review required")
+            st.dataframe(item["diff"], hide_index=True, use_container_width=True)
+            st.caption("Plan/rubric and schedule are generated from existing deterministic demo modules; this run is in-memory and does not persist.")
+    st.subheader("Stage log")
+    st.dataframe(result["logs"], hide_index=True, use_container_width=True)
+    st.caption("Logs contain stage/status/attempt and generic reasons only; no source document text is copied into the audit rows.")
+
+
 def audit_history_page():
     st.markdown('<div class="eyebrow">Session activity · non-persistent</div>', unsafe_allow_html=True)
     st.title("Audit & history")
@@ -776,6 +810,7 @@ pages = st.navigation(
     {
         "Review workspace": [
             st.Page(overview_page, title="Overview", default=True),
+            st.Page(end_to_end_pipeline_page, title="End-to-end pipeline demo", url_path="end-to-end-demo"),
             st.Page(synthetic_intake_page, title="Synthetic case intake", url_path="synthetic-intake"),
             st.Page(quality_page, title="Case intake & quality", url_path="intake-quality"),
             st.Page(quarantine_page, title="Quarantine review", url_path="quarantine-review"),
