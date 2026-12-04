@@ -3,6 +3,7 @@ from quality_demo import (
     REQUIRED_DOCUMENTS, SYNTHETIC_CASES, run_quality_checks,
     validate_case, make_corrected_copy,
 )
+from plan_demo import build_plan
 
 st.set_page_config(
     page_title="Learning pathway review",
@@ -50,7 +51,7 @@ def overview_page():
     metric_cols[0].metric("Synthetic fixtures", SUMMARY["synthetic_fixtures"])
     metric_cols[1].metric("Passed checks", SUMMARY["passed"])
     metric_cols[2].metric("Quarantined", SUMMARY["quarantined"])
-    metric_cols[3].metric("Draft plans", SUMMARY["draft_plans"])
+    metric_cols[3].metric("Sample plan templates", SUMMARY["draft_plans"])
     st.markdown(
         '<div class="section-note">Every plan is a draft for human review. '
         'This prototype does not automate promotion, probation, or other employment decisions.</div>',
@@ -73,7 +74,7 @@ def overview_page():
     with right:
         with st.container(border=True):
             st.markdown("**Drafting & schedules**")
-            st.markdown("Three valid cases produce draft plans and in-memory revised schedules for a synthetic capacity change.")
+            st.markdown("Three valid synthetic journeys map to rule-based draft templates; generate and review them in the Plan & rubric page.")
             st.caption("No approval is recorded; the integrated demo does not write to SQLite.")
 
     st.subheader("Journeys represented")
@@ -258,12 +259,116 @@ def quarantine_page():
             st.rerun()
 
 
+
+def plan_review_page():
+    st.markdown('<div class="eyebrow">Draft plans · objective evaluation criteria</div>', unsafe_allow_html=True)
+    st.title("Plan & rubric review")
+    st.markdown("Generate a deterministic synthetic draft for a quality-passed journey, then inspect its prerequisite order, evaluation task, rubric weights, threshold, and reviewer role.")
+    st.info("These are local template-based examples, not LLM outputs. Every plan remains a draft. A ‘criteria clear’ review does not approve a promotion, probation outcome, or employee progression.")
+
+    outcomes = run_quality_checks()
+    passed_ids = [item["employee_id"] for item in outcomes if item["status"] == "PASSED"]
+    case_by_id = {case["employee_id"]: case for case in SYNTHETIC_CASES}
+    labels = {
+        "EMP001": "EMP001 · Onboarding",
+        "EMP002": "EMP002 · Promotion development",
+        "EMP003": "EMP003 · Temporary PoC assignment",
+    }
+    selected_id = st.selectbox(
+        "Choose a quality-passed synthetic journey",
+        options=passed_ids,
+        format_func=lambda key: labels.get(key, key),
+        key="plan_case_selection",
+    )
+    case = case_by_id[selected_id]
+    cols = st.columns(3)
+    cols[0].metric("Journey", case["journey"].replace("_", " ").title())
+    cols[1].metric("Weekly capacity", f"{case['weekly_learning_hours']} h")
+    current_skills = case.get("current_skills", {})
+    target_skills = case.get("target_skills", {})
+    gap_count = sum(1 for skill, target in target_skills.items() if current_skills.get(skill, 0) < target)
+    cols[2].metric("Synthetic skill gaps", gap_count)
+
+    generated_plans = st.session_state.setdefault("generated_plans", {})
+    plan_reviews = st.session_state.setdefault("plan_reviews", {})
+    review_epochs = st.session_state.setdefault("plan_review_epochs", {})
+    plan = generated_plans.get(selected_id)
+    button_label = "Regenerate draft (reset review)" if plan else "Generate draft plan"
+    if st.button(button_label, type="primary", key=f"generate_plan_{selected_id}"):
+        generated_plans[selected_id] = build_plan(selected_id)
+        plan_reviews.pop(selected_id, None)
+        review_epochs[selected_id] = review_epochs.get(selected_id, 0) + 1
+        st.rerun()
+
+    if not plan:
+        st.caption("No plan has been generated for this case in the current session yet.")
+        return
+
+    st.markdown("### Draft summary")
+    a, b, c = st.columns(3)
+    a.metric("Plan version", plan["version"])
+    b.metric("Status", "Draft")
+    c.metric("Modules", len(plan["modules"]))
+    st.markdown(f"**Focus:** {plan['focus']}")
+    st.caption(f"Plan ID: {plan['plan_id']} · {plan['generation_method']}")
+    if plan["skill_gaps"]:
+        gap_text = ", ".join(f"{gap['skill']}: {gap['current']} → {gap['target']}" for gap in plan["skill_gaps"])
+        st.markdown(f"**Synthetic skill gaps addressed:** {gap_text}")
+
+    st.markdown("### Ordered modules and evaluation rubrics")
+    earlier_ids = set()
+    for index, module in enumerate(plan["modules"], start=1):
+        with st.expander(f"{index}. {module['title']} · {module['week_window']} · {module['hours']} hours", expanded=(index == 1)):
+            st.markdown(f"**Objective:** {module['objective']}")
+            st.markdown(f"**Skill focus:** `{module['skill_focus']}`")
+            prereqs = ", ".join(module["prerequisites"]) if module["prerequisites"] else "None — starting module"
+            st.markdown(f"**Prerequisites:** {prereqs}")
+            st.markdown(f"**Hands-on evaluation task:** {module['evaluation_task']}")
+            st.markdown(f"**Pass threshold:** {module['pass_threshold']} / 100 weighted points")
+            st.markdown(f"**Designated reviewer:** {module['reviewer_role']}")
+            st.markdown("**Rubric criteria**")
+            rows = "\n".join(f"| {row['criterion']} | {row['weight_pct']}% | {row['evidence']} |" for row in module["rubric"])
+            st.markdown("| Criterion | Weight | Observable evidence |\n| --- | ---: | --- |\n" + rows)
+            st.caption("Rubric score: reviewer rates each criterion from 0–4; each rating is scaled by its weight to produce a 0–100 total. Passing requires at least 80/100. The reviewer records the result; the app does not make an employment decision.")
+        if not set(module["prerequisites"]).issubset(earlier_ids):
+            st.error("Template warning: a prerequisite appears after its dependent module.")
+        earlier_ids.add(module["module_id"])
+
+    st.subheader("Human review of draft criteria")
+    st.caption("Record whether the rubric is clear or needs revision. This session-only review is not an employee sign-off.")
+    review_options = ["Pending review", "Criteria clear", "Revision requested"]
+    saved = plan_reviews.get(selected_id, {})
+    epoch = review_epochs.get(selected_id, 0)
+    state_key = f"plan_review_state_{selected_id}_{epoch}"
+    note_key = f"plan_review_note_{selected_id}_{epoch}"
+    if state_key not in st.session_state:
+        st.session_state[state_key] = saved.get("status", review_options[0])
+    if note_key not in st.session_state:
+        st.session_state[note_key] = saved.get("note", "")
+    with st.form(f"plan_review_form_{selected_id}"):
+        review_status = st.selectbox("Review status", review_options, key=state_key)
+        review_note = st.text_area("Reviewer note (synthetic only)", key=note_key, max_chars=500)
+        save_review = st.form_submit_button("Save review to this session")
+    if save_review:
+        plan_reviews[selected_id] = {"status": review_status, "note": review_note}
+        st.success(f"Draft review saved for this session: {review_status}.")
+    elif selected_id in plan_reviews:
+        st.caption(f"Current session review: {plan_reviews[selected_id]['status']}")
+
+    if st.button("Clear this session’s generated plan", key=f"clear_plan_{selected_id}"):
+        generated_plans.pop(selected_id, None)
+        plan_reviews.pop(selected_id, None)
+        review_epochs[selected_id] = epoch + 1
+        st.rerun()
+
+
 pages = st.navigation(
     {
         "Review workspace": [
             st.Page(overview_page, title="Overview", default=True),
             st.Page(quality_page, title="Case intake & quality", url_path="intake-quality"),
             st.Page(quarantine_page, title="Quarantine review", url_path="quarantine-review"),
+            st.Page(plan_review_page, title="Plan & rubric review", url_path="plan-review"),
         ]
     }
 )
@@ -271,7 +376,7 @@ with st.sidebar:
     st.markdown("### Learning pathway review")
     st.caption("Local prototype · synthetic data")
     st.divider()
-    st.caption("Next planned: plan & rubric review · schedule what-if · audit/history")
+    st.caption("Next planned: schedule what-if · audit/history")
     st.divider()
     st.caption("No external systems. Current UI pages use synthetic fixtures and session state only.")
 pages.run()
