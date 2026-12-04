@@ -1,5 +1,5 @@
 import unittest
-from quality_demo import SYNTHETIC_CASES, run_quality_checks, validate_case
+from quality_demo import SYNTHETIC_CASES, run_quality_checks, validate_case, make_corrected_copy
 
 class QualityDemoTests(unittest.TestCase):
     def test_demo_outcomes(self):
@@ -24,6 +24,29 @@ class QualityDemoTests(unittest.TestCase):
         before = repr(SYNTHETIC_CASES)
         run_quality_checks()
         self.assertEqual(repr(SYNTHETIC_CASES), before)
+
+
+    def test_missing_jd_correction_passes_on_copy_only(self):
+        corrected, description = make_corrected_copy("EMP004")
+        self.assertEqual(corrected["jd_version"], "1.0")
+        self.assertEqual(validate_case(corrected), [])
+        self.assertIn("synthetic version 1.0", description)
+        original = next(c for c in SYNTHETIC_CASES if c["employee_id"] == "EMP004")
+        self.assertIsNone(original["jd_version"])
+
+    def test_privacy_correction_masks_copy_without_exposing_value(self):
+        corrected, description = make_corrected_copy("PII_TEST")
+        self.assertEqual(validate_case(corrected), [])
+        text = repr(corrected)
+        self.assertNotIn("qa.person@example.invalid", text)
+        self.assertIn("[REDACTED EMAIL]", text)
+        self.assertIn("Masked", description)
+        original = next(c for c in SYNTHETIC_CASES if c["employee_id"] == "PII_TEST")
+        self.assertIn("qa.person@example.invalid", repr(original))
+
+    def test_only_known_quarantine_cases_can_be_corrected(self):
+        with self.assertRaises(ValueError):
+            make_corrected_copy("EMP001")
 
 if __name__ == "__main__":
     unittest.main()

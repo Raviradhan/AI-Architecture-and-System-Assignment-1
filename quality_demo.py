@@ -88,3 +88,33 @@ def run_quality_checks(cases=None):
             "reasons": reasons,
         })
     return results
+
+def make_corrected_copy(employee_id):
+    """Return a corrected copy for one of the two quarantined synthetic fixtures.
+
+    The source fixture is never modified. Only the missing-JD and synthetic
+    email-pattern cases have predefined correction demonstrations.
+    """
+    source = next((case for case in SYNTHETIC_CASES if case.get("employee_id") == employee_id), None)
+    if source is None:
+        raise ValueError("Unknown synthetic fixture")
+    corrected = deepcopy(source)
+    if employee_id == "EMP004":
+        corrected["jd_version"] = "1.0"
+        return corrected, "Set the missing JD version to synthetic version 1.0."
+    if employee_id == "PII_TEST":
+        corrected["documents"] = redact_email_values(corrected.get("documents", {}))
+        return corrected, "Masked the email-like value in the copied synthetic fixture."
+    raise ValueError("No correction demonstration is defined for this fixture")
+
+
+def redact_email_values(value):
+    """Mask email-pattern matches recursively without returning them in logs."""
+    if isinstance(value, str):
+        return EMAIL_PATTERN.sub("[REDACTED EMAIL]", value)
+    if isinstance(value, dict):
+        return {key: redact_email_values(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_email_values(item) for item in value]
+    return value
+

@@ -1,6 +1,6 @@
 # Local L&D prototype UI
 
-The app is being built in increments. Current pages: **Overview** and **Case intake & quality**. The Overview is a static snapshot; the quality page runs a compact, notebook-aligned gate against five fictional fixtures. All checks run in memory and are session-only.
+The app is being built in increments. Current pages: **Overview**, **Case intake & quality**, and **Quarantined-record review**. The Overview is a static snapshot; the quality page runs a compact, notebook-aligned gate against five fictional fixtures. All checks run in memory and are session-only. The quarantine page stores dispositions/notes in session state and can recheck two predefined corrected copies without changing the original fixtures.
 
 ## Requirements
 
@@ -25,5 +25,6 @@ Optional standard-library quality-gate tests: `python -m unittest test_quality_d
 
 - Only prebuilt synthetic fixtures are available; the app does not accept real employee records.
 - The email-pattern fixture uses a fictional test address. Its value is never displayed or written to results.
-- Results and queue status live only in the current browser session; no database writes occur.
+- Results, reviewer notes, dispositions, and corrected-copy checks live only in the current browser session; no database writes occur.
+- A corrected copy passing the illustrative gate does not create a plan or change the original quarantine status.
 - The email-pattern rule is illustrative, not comprehensive PII detection.

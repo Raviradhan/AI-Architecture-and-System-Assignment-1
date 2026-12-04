@@ -1,5 +1,8 @@
 import streamlit as st
-from quality_demo import REQUIRED_DOCUMENTS, SYNTHETIC_CASES, run_quality_checks
+from quality_demo import (
+    REQUIRED_DOCUMENTS, SYNTHETIC_CASES, run_quality_checks,
+    validate_case, make_corrected_copy,
+)
 
 st.set_page_config(
     page_title="Learning pathway review",
@@ -161,11 +164,106 @@ def quality_page():
     st.caption("Queue and run status exist only in this browser session. No source text is shown; no database writes occur.")
 
 
+
+def quarantine_page():
+    st.markdown('<div class="eyebrow">Human review · synthetic records only</div>', unsafe_allow_html=True)
+    st.title("Quarantined-record review")
+    st.markdown(
+        "Inspect why a synthetic fixture was held, record a data-quality disposition, "
+        "and optionally test a correction on a separate in-memory copy."
+    )
+    st.warning("Do not enter real employee information. Notes and corrected copies exist only in this browser session; the original fixture remains unchanged.")
+
+    results = st.session_state.get("quality_results")
+    if results is None:
+        results = run_quality_checks()
+        st.session_state["quality_results"] = results
+    quarantined = [item for item in results if item["status"] == "QUARANTINED"]
+    if not quarantined:
+        st.success("No synthetic records are currently quarantined.")
+        return
+
+    case_by_id = {case["employee_id"]: case for case in SYNTHETIC_CASES}
+    result_by_id = {item["employee_id"]: item for item in quarantined}
+    selected_id = st.selectbox(
+        "Choose a quarantined synthetic fixture",
+        options=[item["employee_id"] for item in quarantined],
+        key="quarantine_selected",
+    )
+    case = case_by_id[selected_id]
+    result = result_by_id[selected_id]
+
+    left, right = st.columns([1, 2])
+    left.metric("Original gate status", "Quarantined")
+    right.metric("Journey", case["journey"].replace("_", " ").title())
+    st.markdown("**Reason(s) for quarantine**")
+    st.warning("; ".join(result["reasons"]))
+    st.caption("No source document text or matched email-like value is displayed.")
+
+    st.subheader("Record a review disposition")
+    st.caption("This is a data-quality review, not an employment decision. Keep notes fictional and concise.")
+    dispositions = [
+        "Needs source correction",
+        "Possible false positive — keep quarantined",
+        "Hold for further review",
+    ]
+    reviews = st.session_state.setdefault("quarantine_reviews", {})
+    saved = reviews.get(selected_id, {})
+    disposition_key = f"quarantine_disposition_{selected_id}"
+    note_key = f"quarantine_note_{selected_id}"
+    if disposition_key not in st.session_state:
+        st.session_state[disposition_key] = saved.get("disposition", dispositions[0])
+    if note_key not in st.session_state:
+        st.session_state[note_key] = saved.get("note", "")
+    with st.form(f"review_form_{selected_id}"):
+        disposition = st.selectbox("Disposition", dispositions, key=disposition_key)
+        note = st.text_area("Reviewer note (synthetic only)", key=note_key, max_chars=500)
+        save_review = st.form_submit_button("Save review to this session")
+    if save_review:
+        reviews[selected_id] = {"disposition": disposition, "note": note}
+        st.success("Review recorded for this session only. The original record remains quarantined.")
+    elif selected_id in reviews:
+        st.caption(f"Session review on file: {reviews[selected_id]['disposition']}")
+
+    st.subheader("Test a correction on a copied fixture")
+    if selected_id == "EMP004":
+        st.write("Demonstration: supply the missing synthetic JD version. No source record is edited.")
+        action_label = "Set JD version to synthetic 1.0 and recheck"
+    else:
+        st.write("Demonstration: mask the synthetic email-like value in a copy. The value stays hidden.")
+        action_label = "Mask value in copied fixture and recheck"
+
+    correction_results = st.session_state.setdefault("quarantine_correction_results", {})
+    existing_correction = correction_results.get(selected_id)
+    if st.button(action_label, type="primary", key=f"correct_{selected_id}"):
+        corrected, correction_description = make_corrected_copy(selected_id)
+        corrected_reasons = validate_case(corrected)
+        correction_results[selected_id] = {
+            "description": correction_description,
+            "status": "QUARANTINED" if corrected_reasons else "PASSED",
+            "reasons": corrected_reasons,
+        }
+        st.rerun()
+
+    if existing_correction:
+        st.markdown("**Copied-record recheck**")
+        st.caption(existing_correction["description"])
+        if existing_correction["status"] == "PASSED":
+            st.success("Copied fixture passes this illustrative quality gate.")
+        else:
+            st.warning("Copied fixture remains quarantined: " + "; ".join(existing_correction["reasons"]))
+        st.info("The original fixture remains quarantined. No plan is generated, no employment decision is made, and nothing is written to SQLite.")
+        if st.button("Clear copied-record recheck", key=f"clear_correction_{selected_id}"):
+            correction_results.pop(selected_id, None)
+            st.rerun()
+
+
 pages = st.navigation(
     {
         "Review workspace": [
             st.Page(overview_page, title="Overview", default=True),
             st.Page(quality_page, title="Case intake & quality", url_path="intake-quality"),
+            st.Page(quarantine_page, title="Quarantine review", url_path="quarantine-review"),
         ]
     }
 )
@@ -173,7 +271,7 @@ with st.sidebar:
     st.markdown("### Learning pathway review")
     st.caption("Local prototype · synthetic data")
     st.divider()
-    st.caption("Next planned: quarantine review · plan & rubric review · schedule what-if · audit/history")
+    st.caption("Next planned: plan & rubric review · schedule what-if · audit/history")
     st.divider()
     st.caption("No external systems. Current UI pages use synthetic fixtures and session state only.")
 pages.run()
