@@ -10,6 +10,24 @@ REQUIRED_DOCUMENTS = {
     "poc_assignment": ["current_stack", "assignment_brief", "target_platform"],
 }
 EMAIL_PATTERN = re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b")
+SYNTHETIC_ID_PATTERN = re.compile(r"^[A-Z][A-Z0-9_-]{1,31}$")
+VERSION_PATTERN = re.compile(r"^(?:[0-9]+(?:[._-][A-Za-z0-9]+)*|v[0-9]+(?:[._-][A-Za-z0-9]+)*)$", re.IGNORECASE)
+SUPPORTED_SKILLS_BY_JOURNEY = {
+    "onboarding": {"reporting", "handoffs"},
+    "promotion": {"leadership", "stakeholder_communication"},
+    "poc_assignment": {"cloud_fundamentals"},
+}
+SKILL_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9 _-]{0,63}$")
+
+
+def is_valid_synthetic_id(value):
+    """Accept a short, non-personal synthetic identifier only."""
+    return isinstance(value, str) and SYNTHETIC_ID_PATTERN.fullmatch(value.strip()) is not None
+
+
+def is_valid_jd_version(value):
+    """Accept a compact version label, not free-form personal text."""
+    return isinstance(value, str) and len(value.strip()) <= 32 and VERSION_PATTERN.fullmatch(value.strip()) is not None
 
 # Fictional content only. The PII test value is never rendered by the UI.
 SYNTHETIC_CASES = [
@@ -50,28 +68,54 @@ SYNTHETIC_CASES = [
 def validate_case(case):
     """Mirror the notebook's illustrative core quality gate; never return source text."""
     issues = []
-    if not case.get("employee_id"):
+    employee_id = case.get("employee_id")
+    if not isinstance(employee_id, str) or not employee_id.strip():
         issues.append("Missing synthetic record ID")
+    elif not is_valid_synthetic_id(employee_id):
+        issues.append("Synthetic record ID must use 2–32 uppercase letters, digits, underscores, or hyphens; do not use a name or contact detail")
     journey = case.get("journey")
     if journey not in REQUIRED_DOCUMENTS:
         issues.append("Unknown or missing journey")
-    if not case.get("jd_version"):
+    jd_version = case.get("jd_version")
+    if not isinstance(jd_version, str) or not jd_version.strip():
         issues.append("Missing JD version")
+    elif not is_valid_jd_version(jd_version):
+        issues.append("Invalid JD version format")
     documents = case.get("documents")
     if not isinstance(documents, dict):
         issues.append("Documents must be provided")
         documents = {}
     for name in REQUIRED_DOCUMENTS.get(journey, []):
-        if not documents.get(name):
+        value = documents.get(name)
+        if not isinstance(value, str) or not value.strip():
             issues.append(f"Missing document: {name}")
     for field in ("current_skills", "target_skills"):
-        if not isinstance(case.get(field), dict) or not case[field]:
+        values = case.get(field)
+        if not isinstance(values, dict) or not values:
             issues.append(f"Missing or invalid {field}")
+            continue
+        for skill, level in values.items():
+            if not isinstance(skill, str) or not SKILL_NAME_PATTERN.fullmatch(skill.strip()):
+                issues.append(f"Invalid skill name in {field}")
+                break
+            if skill not in SUPPORTED_SKILLS_BY_JOURNEY.get(journey, set()):
+                issues.append(f"Unsupported skill name for {journey}")
+                break
+            if (isinstance(level, bool) or not isinstance(level, (int, float))
+                    or not math.isfinite(level) or not 0 <= level <= 5):
+                issues.append(f"Skill levels in {field} must be finite numbers from 0 to 5")
+                break
     hours = case.get("weekly_learning_hours")
-    if isinstance(hours, bool) or not isinstance(hours, (int, float)) or not math.isfinite(hours) or hours < 0:
-        issues.append("Missing or invalid weekly learning hours")
-    # Only emit a generic reason. Never include the matched value in results or logs.
-    if EMAIL_PATTERN.search(json.dumps(documents)):
+    if (isinstance(hours, bool) or not isinstance(hours, (int, float))
+            or not math.isfinite(hours) or hours <= 0):
+        issues.append("Weekly learning hours must be a positive finite number")
+    # Only emit a generic reason. Never include matched values in results or logs.
+    sensitive_scan = {
+        "documents": documents,
+        "current_skills": case.get("current_skills"),
+        "target_skills": case.get("target_skills"),
+    }
+    if EMAIL_PATTERN.search(json.dumps(sensitive_scan, ensure_ascii=False, default=str)):
         issues.append("Possible email-like value detected; privacy review required")
     return issues
 

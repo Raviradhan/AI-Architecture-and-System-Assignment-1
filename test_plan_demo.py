@@ -1,5 +1,7 @@
 import unittest
-from plan_demo import build_plan, PLAN_TEMPLATES
+from copy import deepcopy
+from quality_demo import SYNTHETIC_CASES
+from plan_demo import build_plan, build_plan_for_case, PLAN_TEMPLATES
 
 class PlanDemoTests(unittest.TestCase):
     def test_all_three_valid_journeys_build_drafts(self):
@@ -29,6 +31,24 @@ class PlanDemoTests(unittest.TestCase):
             build_plan("EMP004")
         with self.assertRaises(ValueError):
             build_plan("PII_TEST")
+
+    def test_new_synthetic_cases_for_all_journeys_can_build_drafts(self):
+        for index, fixture in enumerate(SYNTHETIC_CASES[:3], start=1):
+            case = deepcopy(fixture)
+            case["employee_id"] = f"CASE10{index}"
+            original = repr(case)
+            plan = build_plan_for_case(case)
+            self.assertEqual(plan["employee_id"], case["employee_id"])
+            self.assertEqual(plan["status"], "Draft — human review required")
+            self.assertTrue(plan["modules"])
+            self.assertEqual(repr(case), original)
+
+    def test_new_quarantined_case_cannot_build_draft(self):
+        case = deepcopy(SYNTHETIC_CASES[0])
+        case["employee_id"] = "CASE104"
+        case["jd_version"] = ""
+        with self.assertRaises(ValueError):
+            build_plan_for_case(case)
 
 if __name__ == "__main__":
     unittest.main()

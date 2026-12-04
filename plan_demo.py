@@ -99,14 +99,12 @@ PLAN_TEMPLATES = {
 }
 
 
-def build_plan(employee_id):
-    """Build a draft from the synthetic journey template; reject quarantined cases."""
-    case = next((item for item in SYNTHETIC_CASES if item.get("employee_id") == employee_id), None)
-    if case is None:
-        raise ValueError("Unknown synthetic case")
+def build_plan_for_case(case):
+    """Build a draft from one validated synthetic case, without persisting it."""
     issues = validate_case(case)
     if issues:
-        raise ValueError("Quarantined cases cannot receive a draft plan")
+        raise ValueError("Quarantined or invalid synthetic cases cannot receive a draft plan")
+    employee_id = case["employee_id"]
     template = PLAN_TEMPLATES.get(case["journey"])
     if template is None:
         raise ValueError("No template is defined for this synthetic journey")
@@ -114,7 +112,10 @@ def build_plan(employee_id):
     skill_gaps = []
     for skill, target in case.get("target_skills", {}).items():
         current = case.get("current_skills", {}).get(skill)
-        if isinstance(current, (int, float)) and isinstance(target, (int, float)) and target > current:
+        # Missing current evidence remains unknown; it is never treated as zero.
+        if current is None:
+            continue
+        if target > current:
             skill_gaps.append({"skill": skill, "current": current, "target": target})
     return {
         "plan_id": f"DEMO-{employee_id}-V1",
@@ -127,5 +128,13 @@ def build_plan(employee_id):
         "weekly_learning_hours": case["weekly_learning_hours"],
         "skill_gaps": skill_gaps,
         "modules": modules,
-        "generation_method": "Deterministic synthetic journey template; no model call.",
+        "generation_method": "Deterministic synthetic journey template; no model call. Skill gaps are displayed for review; this demo does not infer new courses from free text.",
     }
+
+
+def build_plan(employee_id):
+    """Backward-compatible helper for one of the preloaded synthetic cases."""
+    case = next((item for item in SYNTHETIC_CASES if item.get("employee_id") == employee_id), None)
+    if case is None:
+        raise ValueError("Unknown synthetic case")
+    return build_plan_for_case(case)
