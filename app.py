@@ -4,6 +4,7 @@ from quality_demo import (
     validate_case, make_corrected_copy,
 )
 from plan_demo import build_plan
+from schedule_demo import calculate_what_if
 
 st.set_page_config(
     page_title="Learning pathway review",
@@ -74,7 +75,7 @@ def overview_page():
     with right:
         with st.container(border=True):
             st.markdown("**Drafting & schedules**")
-            st.markdown("Three valid synthetic journeys map to rule-based draft templates; generate and review them in the Plan & rubric page.")
+            st.markdown("Three valid synthetic journeys map to rule-based draft templates; generate/review them on the Plan & rubric page and simulate capacity disruptions on Schedule what-if.")
             st.caption("No approval is recorded; the integrated demo does not write to SQLite.")
 
     st.subheader("Journeys represented")
@@ -362,6 +363,88 @@ def plan_review_page():
         st.rerun()
 
 
+
+def schedule_what_if_page():
+    st.markdown('<div class="eyebrow">Capacity simulation · synthetic schedules</div>', unsafe_allow_html=True)
+    st.title("Schedule what-if")
+    st.markdown("Test how a temporary reduction in weekly learning capacity affects a draft plan. The scenario is recalculated locally and saved only in this browser session.")
+    st.info("This is a relative-week simulation, not a live calendar booking. It preserves prerequisite order; it does not update the original plan, calendar, or database.")
+
+    outcomes = run_quality_checks()
+    passed_ids = [item["employee_id"] for item in outcomes if item["status"] == "PASSED"]
+    labels = {"EMP001": "EMP001 · Onboarding", "EMP002": "EMP002 · Promotion development", "EMP003": "EMP003 · Temporary PoC assignment"}
+    selected_id = st.selectbox(
+        "Quality-passed synthetic journey",
+        options=passed_ids,
+        format_func=lambda key: labels.get(key, key),
+        key="schedule_case_selection",
+    )
+    plan = build_plan(selected_id)
+    event_options = {
+        "No capacity loss": 0,
+        "Team workshop (2 hours)": 2,
+        "Urgent support block (4 hours)": 4,
+        "Full-week commitment (6 hours)": 6,
+    }
+    with st.form(f"schedule_what_if_form_{selected_id}"):
+        event_week_label = st.selectbox("Week affected", ["Week 1", "Week 2"], index=0)
+        event_label = st.selectbox("Synthetic event", list(event_options), index=2)
+        calculate = st.form_submit_button("Recalculate schedule", type="primary")
+
+    scenarios_by_case = st.session_state.setdefault("schedule_scenarios", {})
+    case_scenarios = scenarios_by_case.setdefault(selected_id, [])
+    if calculate:
+        result = calculate_what_if(
+            plan,
+            event_week=int(event_week_label.split()[-1]),
+            capacity_loss_hours=event_options[event_label],
+            event_label=event_label,
+        )
+        result["revision"] = len(case_scenarios) + 1
+        result["case_id"] = selected_id
+        case_scenarios.append(result)
+        st.session_state[f"schedule_revision_{selected_id}"] = result["revision"]
+
+    if not case_scenarios:
+        st.caption("No what-if revision has been calculated for this journey in the current session.")
+        return
+
+    revision_key = f"schedule_revision_{selected_id}"
+    available_revisions = [scenario["revision"] for scenario in case_scenarios]
+    if revision_key not in st.session_state:
+        st.session_state[revision_key] = available_revisions[-1]
+    selected_revision = st.selectbox(
+        "Session-only scenario revision",
+        options=available_revisions,
+        format_func=lambda revision: f"Revision {revision}",
+        key=revision_key,
+    )
+    scenario = next(item for item in case_scenarios if item["revision"] == selected_revision)
+
+    st.subheader(f"Before / after · Revision {scenario['revision']}")
+    metrics = st.columns(3)
+    metrics[0].metric("Weekly capacity", f"{scenario['weekly_capacity_hours']} h")
+    metrics[1].metric("Capacity in affected week", f"{scenario['available_hours_in_event_week']} h")
+    metrics[2].metric("Total schedule extension", f"{scenario['total_delay_weeks']} week(s)")
+    st.caption(f"{scenario['event_label']} in Week {scenario['event_week']} reduces available learning time by {scenario['capacity_loss_hours']} hour(s).")
+
+    rows = "\n".join(
+        f"| {item['title']} | Week {item['baseline_week']} | Week {item['revised_week']} | {item['delay_weeks']} |"
+        for item in scenario["rows"]
+    )
+    st.markdown("| Module | Baseline | What-if | Delay |\n| --- | --- | --- | ---: |\n" + rows)
+    if scenario["prerequisites_preserved"]:
+        st.success("All module prerequisites remain in order in the revised schedule.")
+    else:
+        st.error("Prerequisite order check failed; do not use this scenario.")
+    delayed = [item for item in scenario["rows"] if item["delay_weeks"] > 0]
+    if delayed:
+        st.warning("Delayed modules: " + "; ".join(f"{item['module_id']} moves to Week {item['revised_week']}" for item in delayed))
+    else:
+        st.info("No module moves for this capacity event; the modules still fit their baseline weeks.")
+    st.caption("Revisions are session-only what-if records. The baseline draft is unchanged and no calendar event is created.")
+
+
 pages = st.navigation(
     {
         "Review workspace": [
@@ -369,6 +452,7 @@ pages = st.navigation(
             st.Page(quality_page, title="Case intake & quality", url_path="intake-quality"),
             st.Page(quarantine_page, title="Quarantine review", url_path="quarantine-review"),
             st.Page(plan_review_page, title="Plan & rubric review", url_path="plan-review"),
+            st.Page(schedule_what_if_page, title="Schedule what-if", url_path="schedule-what-if"),
         ]
     }
 )
@@ -376,7 +460,7 @@ with st.sidebar:
     st.markdown("### Learning pathway review")
     st.caption("Local prototype · synthetic data")
     st.divider()
-    st.caption("Next planned: schedule what-if · audit/history")
+    st.caption("Next planned: audit/history")
     st.divider()
     st.caption("No external systems. Current UI pages use synthetic fixtures and session state only.")
 pages.run()
